@@ -75,6 +75,20 @@ def test_accesos_orden_mas_reciente_primero(admin_client, operador):
 
 
 @pytest.mark.django_db
+def test_accesos_con_la_misma_fecha_desempatan_por_orden_de_registro(admin_client, operador):
+    # `010`, "Actualización: orden estable del historial de accesos": dos
+    # eventos en el mismo instante se muestran del último registrado al primero.
+    primero = RegistroAcceso.objects.create(usuario=operador, tipo='exitoso', ip='127.0.0.1')
+    segundo = RegistroAcceso.objects.create(usuario=operador, tipo='fallido', ip='127.0.0.1')
+    tercero = RegistroAcceso.objects.create(usuario=operador, tipo='cierre_sesion', ip='127.0.0.1')
+    RegistroAcceso.objects.filter(usuario=operador).update(creado_en=primero.creado_en)
+
+    response = admin_client.get(f'/api/usuarios/{operador.id}/accesos/')
+
+    assert [r['id'] for r in response.data] == [tercero.id, segundo.id, primero.id]
+
+
+@pytest.mark.django_db
 def test_accesos_no_muestra_intentos_sin_usuario_vinculado(admin_client, operador):
     RegistroAcceso.objects.create(usuario=None, tipo='fallido', email_intentado='no-existe@flebosil.test')
     _crear_registros(operador, 2)

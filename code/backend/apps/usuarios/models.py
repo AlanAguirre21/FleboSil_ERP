@@ -142,7 +142,10 @@ class RegistroAcceso(models.Model):
     creado_en = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        ordering = ['-creado_en']
+        # A igual `creado_en` (dos eventos en el mismo instante), el `id`
+        # autoincremental desempata por orden de inserción (`010`,
+        # "Actualización: orden estable del historial de accesos").
+        ordering = ['-creado_en', '-id']
 
 
 class CodigoRecuperacion(models.Model):
@@ -214,7 +217,8 @@ class DispositivoConfianza(models.Model):
     revocado = models.BooleanField(default=False)
 
     class Meta:
-        ordering = ['-creado_en']
+        # Mismo desempate que `RegistroAcceso`.
+        ordering = ['-creado_en', '-id']
 
     def vigente(self):
         return not self.revocado and timezone.now() < self.expira_en
