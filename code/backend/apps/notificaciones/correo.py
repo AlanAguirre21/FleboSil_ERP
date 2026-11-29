@@ -19,7 +19,7 @@ from django.db import transaction
 from django.template.loader import render_to_string
 from django.utils import timezone
 
-from apps.usuarios.serializers import RUTA_LOGO_CORREO
+from apps.usuarios.correos import RUTA_LOGO_CORREO
 from core.permissions import ROL_ADMIN
 
 from .services import armar_notificaciones
@@ -36,15 +36,18 @@ def _url(ruta=''):
 
 
 def destinatarios(campo_preferencia):
-    """Correos de los admins activos con ese tipo de aviso activado."""
+    """Correos de los admins activos con ese tipo de aviso activado. El del
+    administrador protegido es su correo real (`correo_destino`, `022`), no la
+    etiqueta `admin@flebosil.com`; sin repetidos."""
     from apps.usuarios.models import Usuario
+    from apps.usuarios.protegido import correo_destino
 
-    return list(
+    admins = (
         Usuario.objects.filter(rol_usuario=ROL_ADMIN, is_active=True, **{campo_preferencia: True})
         .exclude(email='')
         .order_by('id')
-        .values_list('email', flat=True),
     )
+    return list(dict.fromkeys(correo_destino(admin) for admin in admins))
 
 
 def _mensaje(asunto, texto, plantilla, contexto, para):

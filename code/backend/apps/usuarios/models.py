@@ -81,6 +81,10 @@ class Usuario(AbstractUser):
     # "Información de usuario"; activados por defecto.
     recibe_resumen_diario = models.BooleanField(default=True)
     recibe_alertas_criticas = models.BooleanField(default=True)
+    # Verificación en dos pasos por correo (`003`, "Actualización:
+    # verificación en dos pasos (2FA) por correo"). Opcional: cada usuario la
+    # activa o desactiva desde "Información de usuario".
+    dos_pasos_activo = models.BooleanField(default=False)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']
@@ -108,6 +112,11 @@ TIPOS_REGISTRO_ACCESO = [
     ('exitoso', 'Inicio de sesión exitoso'),
     ('cierre_sesion', 'Cierre de sesión'),
     ('fallido', 'Intento fallido'),
+    # Verificación en dos pasos (`003`).
+    ('2fa_fallido', 'Código de verificación incorrecto'),
+    ('2fa_activado', 'Verificación en dos pasos activada'),
+    ('2fa_desactivado', 'Verificación en dos pasos desactivada'),
+    ('2fa_restablecido', 'Verificación en dos pasos restablecida por un administrador'),
 ]
 
 
@@ -156,3 +165,56 @@ class CodigoRecuperacion(models.Model):
 
     def vigente(self):
         return not self.usado and timezone.now() < self.expira_en
+
+
+PROPOSITOS_CODIGO_DOS_PASOS = [
+    ('login', 'Inicio de sesión'),
+    ('activacion', 'Activación'),
+]
+
+
+class CodigoDosPasos(models.Model):
+    """Código de 6 dígitos enviado por correo para la verificación en dos
+    pasos (`003`). Solo se guarda su hash (HMAC-SHA256 con
+    `DOS_PASOS_CLAVE`, ver `seguridad.py`), nunca el código.
+
+    `proposito` separa el código del inicio de sesión del que confirma la
+    activación: uno no sirve en lugar del otro. No es una tabla de
+    movimientos: los códigos caducados se borran al emitir uno nuevo
+    (limpieza oportunista); la auditoría vive en `RegistroAcceso`.
+    """
+
+    usuario = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='codigos_dos_pasos')
+    proposito = models.CharField(max_length=20, choices=PROPOSITOS_CODIGO_DOS_PASOS)
+    codigo_hash = models.CharField(max_length=64)
+    expira_en = models.DateTimeField()
+    intentos = models.PositiveSmallIntegerField(default=0)
+    usado = models.BooleanField(default=False)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    def vigente(self):
+        return not self.usado and timezone.now() < self.expira_en
+
+
+class DispositivoConfianza(models.Model):
+    """Navegador marcado como "de confianza durante 30 días" (`003`): con su
+    cookie vigente, el inicio de sesión pide la contraseña pero no el código.
+
+    Solo se guarda el hash del identificador de la cookie. Revocar es un
+    borrado lógico (`revocado=True`); los vencidos o revocados hace tiempo se
+    borran al registrar un dispositivo nuevo.
+    """
+
+    usuario = models.ForeignKey(Usuario, on_delete=models.CASCADE, related_name='dispositivos_confianza')
+    token_hash = models.CharField(max_length=64, unique=True)
+    descripcion = models.CharField(max_length=120, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    creado_en = models.DateTimeField(auto_now_add=True)
+    expira_en = models.DateTimeField()
+    revocado = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['-creado_en']
+
+    def vigente(self):
+        return not self.revocado and timezone.now() < self.expira_en

@@ -11,7 +11,6 @@ import tempfile
 from pathlib import Path
 
 from django.conf import settings
-from django.core.mail import send_mail
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
@@ -19,6 +18,7 @@ from apps.respaldos.almacenes import PREFIJO_BASE, almacen
 from apps.respaldos.cifrado import cifrar_archivo
 from apps.respaldos.conservacion import nombre_respaldo, nombres_a_borrar
 from apps.respaldos.volcado import datos_conexion, verificar_volcado, volcar_base
+from apps.usuarios.correos import mensaje_con_marca
 
 DESTINOS = {'r2': 'Cloudflare R2', 'local': 'equipo local'}
 
@@ -80,16 +80,20 @@ class Command(BaseCommand):
     def _avisar_fallo(self, destino, mensaje):
         if not settings.RESPALDO_AVISO_EMAIL:
             return
+        asunto = f'Falló el respaldo de FleboSil ({DESTINOS[destino]})'
         try:
-            send_mail(
-                subject=f'Falló el respaldo de FleboSil ({DESTINOS[destino]})',
-                message=(
+            # Mismo diseño que el resto de los correos con marca (023,
+            # "Actualización: aviso de respaldo fallido con marca").
+            mensaje_con_marca(
+                asunto=asunto,
+                destinatario=settings.RESPALDO_AVISO_EMAIL,
+                texto_plano=(
                     f'El respaldo semanal de la base de datos en {DESTINOS[destino]} no se completó.\n\n'
                     f'Error: {mensaje}\n\n'
                     'Los respaldos anteriores no se tocaron. Revisa el registro del trabajo y vuelve a correrlo.'
                 ),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[settings.RESPALDO_AVISO_EMAIL],
-            )
+                plantilla='respaldos/email_respaldo_fallido.html',
+                contexto={'asunto': asunto, 'destino': DESTINOS[destino], 'error': mensaje},
+            ).send()
         except Exception as error:  # noqa: BLE001 — el aviso no debe ocultar el error original
             self.stderr.write(f'Tampoco se pudo enviar el aviso por correo: {error}')

@@ -9,21 +9,31 @@ from rest_framework.throttling import ScopedRateThrottle
 from core.permissions import ROL_ADMIN, EsAdmin
 from core.red import ip_cliente
 
+from . import seguridad
 from .models import Usuario
 from .protegido import MENSAJE_ADMIN_PROTEGIDO, es_admin_protegido
 from .serializers import (
     CambiarContrasenaSerializer,
+    CodigoActivacionSerializer,
+    ContrasenaActualSerializer,
+    DispositivoConfianzaSerializer,
     LoginSerializer,
     LogoutSerializer,
     PreferenciasCorreoSerializer,
+    ReenviarCodigoDosPasosSerializer,
     RegistroAccesoSerializer,
     SolicitarRecuperacionSerializer,
     UsuarioActualSerializer,
     UsuarioPropioSerializer,
     UsuarioSerializer,
     VerificarCodigoSerializer,
+    VerificarDosPasosSerializer,
 )
-from .throttling import ThrottleRecuperarPassword, ThrottleVerificarCodigo
+from .throttling import (
+    ThrottleRecuperarPassword,
+    ThrottleReenvioDesafio,
+    ThrottleVerificarCodigo,
+)
 
 
 class MeView(RetrieveAPIView):
@@ -72,7 +82,9 @@ class PreferenciasCorreoView(GenericAPIView):
 
 
 class LoginView(GenericAPIView):
-    """POST /api/auth/login/ — credenciales -> par de tokens JWT.
+    """POST /api/auth/login/ — credenciales -> par de tokens JWT, o el
+    desafío del segundo paso si el usuario tiene la verificación en dos pasos
+    activa (`003`; la cookie del dispositivo de confianza lo omite).
 
     Limitado por throttling (scope 'login') para mitigar fuerza bruta.
     """
@@ -156,6 +168,159 @@ class CambiarContrasenaView(GenericAPIView):
         return Response(serializer.guardar())
 
 
+# --- Verificación en dos pasos (`003`) ----------------------------------------
+
+
+class VerificarDosPasosView(GenericAPIView):
+    """POST /api/auth/login/verificar/ — segundo paso del login: token de
+    desafío + código del correo -> par JWT. Con `confiar_dispositivo`, fija
+    la cookie `httpOnly` del dispositivo de confianza (30 días)."""
+
+    serializer_class = VerificarDosPasosSerializer
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'verificar_dos_pasos'
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        datos = dict(serializer.validated_data)
+        token_dispositivo = datos.pop('token_dispositivo', None)
+        respuesta = Response(datos)
+        if token_dispositivo:
+            seguridad.fijar_cookie_dispositivo(respuesta, token_dispositivo)
+        return respuesta
+
+
+class ReenviarCodigoDosPasosView(GenericAPIView):
+    """POST /api/auth/login/reenviar-codigo/ — envía un código nuevo para el
+    desafío en curso (invalida el anterior) y devuelve un desafío nuevo."""
+
+    serializer_class = ReenviarCodigoDosPasosSerializer
+    permission_classes = [AllowAny]
+    throttle_classes = [ThrottleReenvioDesafio]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return Response(serializer.validated_data)
+
+
+def _error(detalle):
+    # 400 y no 401: un 401 en un endpoint autenticado haría que el
+    # interceptor del frontend intente refrescar el token y cierre la sesión.
+    return Response({'detail': detalle}, status=400)
+
+
+class SolicitarActivacionDosPasosView(GenericAPIView):
+    """POST /api/usuarios/me/dos-pasos/solicitar-activacion/ — confirma la
+    contraseña y envía el código que demuestra que el correo recibe mensajes
+    antes de depender de él para entrar."""
+
+    serializer_class = ContrasenaActualSerializer
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'reenviar_dos_pasos'
+
+    def post(self, request):
+        usuario = request.user
+        if usuario.dos_pasos_activo:
+            return _error('La verificación en dos pasos ya está activada.')
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        anterior = seguridad.ultimo_codigo_vigente(usuario, seguridad.PROPOSITO_ACTIVACION)
+        if anterior:
+            seguridad.comprobar_espera_reenvio(anterior)
+        seguridad.emitir_codigo(usuario, seguridad.PROPOSITO_ACTIVACION)
+
+        correo = seguridad.enmascarar_correo(usuario.email)
+        return Response({
+            'detail': f'Enviamos un código de 6 dígitos a {correo}.',
+            'correo_enmascarado': correo,
+        })
+
+
+class ActivarDosPasosView(GenericAPIView):
+    """POST /api/usuarios/me/dos-pasos/activar/ — activa el 2FA con el código
+    de activación recibido por correo."""
+
+    serializer_class = CodigoActivacionSerializer
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'verificar_dos_pasos'
+
+    def post(self, request):
+        usuario = request.user
+        if usuario.dos_pasos_activo:
+            return _error('La verificación en dos pasos ya está activada.')
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        registro = seguridad.ultimo_codigo_vigente(usuario, seguridad.PROPOSITO_ACTIVACION)
+        if registro is None or not seguridad.verificar_codigo(registro.pk, serializer.validated_data['codigo']):
+            seguridad.registrar_evento(usuario, '2fa_fallido', request)
+            return _error(seguridad.MENSAJE_CODIGO_INVALIDO)
+
+        usuario.dos_pasos_activo = True
+        usuario.save(update_fields=['dos_pasos_activo'])
+        seguridad.registrar_evento(usuario, '2fa_activado', request)
+        seguridad.enviar_aviso_seguridad(usuario, 'activado', request)
+        return Response({'dos_pasos_activo': True})
+
+
+class DesactivarDosPasosView(GenericAPIView):
+    """POST /api/usuarios/me/dos-pasos/desactivar/ — confirma la contraseña,
+    desactiva el 2FA y olvida todos los dispositivos de confianza."""
+
+    serializer_class = ContrasenaActualSerializer
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        usuario = request.user
+        if not usuario.dos_pasos_activo:
+            return _error('La verificación en dos pasos no está activada.')
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        seguridad.desactivar_dos_pasos(usuario)
+        seguridad.registrar_evento(usuario, '2fa_desactivado', request)
+        seguridad.enviar_aviso_seguridad(usuario, 'desactivado', request)
+        respuesta = Response({'dos_pasos_activo': False})
+        seguridad.borrar_cookie_dispositivo(respuesta)
+        return respuesta
+
+
+class DispositivosConfianzaView(GenericAPIView):
+    """GET /api/usuarios/me/dispositivos-confianza/ — dispositivos de
+    confianza vigentes del propio usuario."""
+
+    serializer_class = DispositivoConfianzaSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        actual = seguridad.dispositivo_de_cookie(request)
+        contexto = {'id_dispositivo_actual': actual.pk if actual and actual.usuario_id == request.user.pk else None}
+        dispositivos = seguridad.dispositivos_vigentes(request.user)
+        return Response(DispositivoConfianzaSerializer(dispositivos, many=True, context=contexto).data)
+
+
+class RevocarDispositivosConfianzaView(GenericAPIView):
+    """POST /api/usuarios/me/dispositivos-confianza/revocar-todos/ — "Olvidar
+    todos los dispositivos": el próximo login vuelve a pedir el código."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        seguridad.revocar_dispositivos(request.user)
+        respuesta = Response(status=204)
+        seguridad.borrar_cookie_dispositivo(respuesta)
+        return respuesta
+
+
 class UsuarioViewSet(viewsets.ModelViewSet):
     """CRUD de usuarios (feature 010 · Usuarios). Exclusivo de rol admin —
     a diferencia de otros ViewSets de catálogo, ni siquiera la lectura se
@@ -214,6 +379,28 @@ class UsuarioViewSet(viewsets.ModelViewSet):
         usuario.is_active = True
         usuario.save(update_fields=['is_active'])
 
+        return Response(self.get_serializer(usuario).data)
+
+    @action(detail=True, methods=['post'], url_path='restablecer-dos-pasos')
+    def restablecer_dos_pasos(self, request, pk=None):
+        """POST /api/usuarios/<id>/restablecer-dos-pasos/ — soporte (`003`):
+        desactiva el 2FA de otro usuario que perdió el acceso a su correo. La
+        propia se gestiona en "Información de usuario" (pide contraseña)."""
+        usuario = self.get_object()
+
+        if usuario == request.user:
+            return Response(
+                {'detail': 'Tu propia verificación en dos pasos se desactiva desde "Información de usuario".'},
+                status=400,
+            )
+        if es_admin_protegido(usuario):
+            return Response({'detail': MENSAJE_ADMIN_PROTEGIDO}, status=403)
+        if not usuario.dos_pasos_activo:
+            return Response({'detail': 'Este usuario no tiene activada la verificación en dos pasos.'}, status=400)
+
+        seguridad.desactivar_dos_pasos(usuario)
+        seguridad.registrar_evento(usuario, '2fa_restablecido', request)
+        seguridad.enviar_aviso_seguridad(usuario, 'restablecido', request)
         return Response(self.get_serializer(usuario).data)
 
     @action(detail=True, methods=['get'])

@@ -17,13 +17,22 @@ from apps.usuarios.views import (
     CambiarContrasenaView,
     LoginView,
     LogoutView,
+    ReenviarCodigoDosPasosView,
     SolicitarRecuperacionView,
     VerificarCodigoView,
+    VerificarDosPasosView,
 )
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/login/', LoginView.as_view(), name='auth-login'),
+    # Segundo paso de la verificación en dos pasos (`003`).
+    path('api/auth/login/verificar/', VerificarDosPasosView.as_view(), name='auth-login-verificar'),
+    path(
+        'api/auth/login/reenviar-codigo/',
+        ReenviarCodigoDosPasosView.as_view(),
+        name='auth-login-reenviar-codigo',
+    ),
     path('api/auth/logout/', LogoutView.as_view(), name='auth-logout'),
     path('api/auth/recuperar/', SolicitarRecuperacionView.as_view(), name='auth-recuperar'),
     path(
