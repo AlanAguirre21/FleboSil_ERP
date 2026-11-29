@@ -20,6 +20,8 @@ export interface Usuario {
   // Avisos por correo; solo aplican al admin (001).
   recibe_resumen_diario: boolean
   recibe_alertas_criticas: boolean
+  // Verificación en dos pasos por correo (003).
+  dos_pasos_activo: boolean
 }
 
 export interface PreferenciasCorreo {
@@ -118,6 +120,8 @@ export interface UsuarioCuenta {
   empleado: number | null
   activo: boolean
   foto_usuario: string | null
+  // Solo lectura; el admin solo puede restablecerla (003).
+  dos_pasos_activo: boolean
 }
 
 export type UsuarioCuentaFormularioCreacion = Pick<
@@ -161,7 +165,14 @@ export async function reactivarUsuarioCuenta(id: number): Promise<UsuarioCuenta>
 
 export interface RegistroAcceso {
   id: number
-  tipo: 'exitoso' | 'cierre_sesion' | 'fallido'
+  tipo:
+    | 'exitoso'
+    | 'cierre_sesion'
+    | 'fallido'
+    | '2fa_fallido'
+    | '2fa_activado'
+    | '2fa_desactivado'
+    | '2fa_restablecido'
   ip: string | null
   creado_en: string
 }
@@ -184,6 +195,54 @@ export async function getAccesosUsuario(id: number, limite: LimiteAccesos): Prom
     siguiente = pagina.next
   }
   return registros
+}
+
+// --- Verificación en dos pasos (003) -----------------------------------------
+
+export interface SolicitudActivacionDosPasos {
+  detail: string
+  correo_enmascarado: string
+}
+
+export interface DispositivoConfianza {
+  id: number
+  descripcion: string
+  ip: string | null
+  creado_en: string
+  expira_en: string
+  // El navegador desde el que se consulta.
+  actual: boolean
+}
+
+export async function solicitarActivacionDosPasos(password: string): Promise<SolicitudActivacionDosPasos> {
+  const { data } = await apiClient.post<SolicitudActivacionDosPasos>(
+    '/usuarios/me/dos-pasos/solicitar-activacion/',
+    { password },
+  )
+  return data
+}
+
+export async function activarDosPasos(codigo: string): Promise<void> {
+  await apiClient.post('/usuarios/me/dos-pasos/activar/', { codigo })
+}
+
+export async function desactivarDosPasos(password: string): Promise<void> {
+  await apiClient.post('/usuarios/me/dos-pasos/desactivar/', { password })
+}
+
+export async function getDispositivosConfianza(): Promise<DispositivoConfianza[]> {
+  const { data } = await apiClient.get<DispositivoConfianza[]>('/usuarios/me/dispositivos-confianza/')
+  return data
+}
+
+export async function revocarDispositivosConfianza(): Promise<void> {
+  await apiClient.post('/usuarios/me/dispositivos-confianza/revocar-todos/')
+}
+
+// Soporte de admin (010): desactiva el 2FA de otro usuario.
+export async function restablecerDosPasos(id: number): Promise<UsuarioCuenta> {
+  const { data } = await apiClient.post<UsuarioCuenta>(`/usuarios/${id}/restablecer-dos-pasos/`)
+  return data
 }
 
 // --- Cierre de sesión (feature 010 · Usuarios) -------------------------------

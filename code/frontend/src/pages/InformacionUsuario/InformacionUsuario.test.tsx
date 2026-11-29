@@ -2,15 +2,23 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
-import type { Usuario } from '../../api/usuarios'
+import type { DispositivoConfianza, Usuario } from '../../api/usuarios'
 import {
   useActualizarMiInformacion,
   useActualizarPreferenciasCorreo,
   useUsuarioActual,
 } from '../../hooks/useUsuarioActual'
+import {
+  useActivarDosPasos,
+  useDesactivarDosPasos,
+  useDispositivosConfianza,
+  useRevocarDispositivosConfianza,
+  useSolicitarActivacionDosPasos,
+} from '../../hooks/useDosPasos'
 import { InformacionUsuario } from './InformacionUsuario'
 
 vi.mock('../../hooks/useUsuarioActual')
+vi.mock('../../hooks/useDosPasos')
 
 const useUsuarioActualMock = vi.mocked(useUsuarioActual)
 const useActualizarMiInformacionMock = vi.mocked(useActualizarMiInformacion)
@@ -28,6 +36,7 @@ const USUARIO: Usuario = {
   foto_usuario: null,
   recibe_resumen_diario: true,
   recibe_alertas_criticas: true,
+  dos_pasos_activo: false,
 }
 
 const USUARIO_ADMIN: Usuario = { ...USUARIO, id: 2, username: 'admin1', rol: 'admin' }
@@ -43,7 +52,32 @@ function mockearHooks(actualizarMock: ReturnType<typeof vi.fn> = vi.fn(), usuari
   useActualizarPreferenciasCorreoMock.mockReturnValue(
     { mutate: preferenciasMock, isPending: false } as unknown as ReturnType<typeof useActualizarPreferenciasCorreo>,
   )
-  return { preferenciasMock }
+  const dosPasos = mockearDosPasos()
+  return { preferenciasMock, ...dosPasos }
+}
+
+// Verificación en dos pasos (003).
+function mockearDosPasos(dispositivos: DispositivoConfianza[] = []) {
+  const solicitarMock = vi.fn().mockResolvedValue({ detail: '', correo_enmascarado: 'j***@flebosil.test' })
+  const activarMock = vi.fn().mockResolvedValue(undefined)
+  const desactivarMock = vi.fn().mockResolvedValue(undefined)
+  const revocarMock = vi.fn()
+  vi.mocked(useDispositivosConfianza).mockReturnValue(
+    { data: dispositivos, isLoading: false } as unknown as ReturnType<typeof useDispositivosConfianza>,
+  )
+  vi.mocked(useSolicitarActivacionDosPasos).mockReturnValue(
+    { mutateAsync: solicitarMock, isPending: false } as unknown as ReturnType<typeof useSolicitarActivacionDosPasos>,
+  )
+  vi.mocked(useActivarDosPasos).mockReturnValue(
+    { mutateAsync: activarMock, isPending: false } as unknown as ReturnType<typeof useActivarDosPasos>,
+  )
+  vi.mocked(useDesactivarDosPasos).mockReturnValue(
+    { mutateAsync: desactivarMock, isPending: false } as unknown as ReturnType<typeof useDesactivarDosPasos>,
+  )
+  vi.mocked(useRevocarDispositivosConfianza).mockReturnValue(
+    { mutate: revocarMock, isPending: false } as unknown as ReturnType<typeof useRevocarDispositivosConfianza>,
+  )
+  return { solicitarMock, activarMock, desactivarMock, revocarMock }
 }
 
 function renderPagina() {
@@ -372,6 +406,78 @@ describe('InformacionUsuario — fotografía de perfil', () => {
     renderPagina()
 
     expect(screen.queryByRole('heading', { name: 'Avisos por correo' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    // Solo le queda el interruptor de la verificación en dos pasos (003).
+    expect(screen.queryByRole('switch', { name: /resumen diario|avisos inmediatos/i })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+  })
+
+  describe('verificación en dos pasos', () => {
+    it('se activa con la contraseña y el código del correo, sin guardar el perfil', async () => {
+      const actualizarMock = vi.fn()
+      const { solicitarMock, activarMock } = mockearHooks(actualizarMock)
+      renderPagina()
+
+      const interruptor = screen.getByRole('switch', { name: /verificación en dos pasos/i })
+      expect(interruptor).not.toBeChecked()
+
+      // Cancelar no cambia nada: el interruptor sigue el estado guardado.
+      fireEvent.click(interruptor)
+      fireEvent.click(
+        within(screen.getByRole('dialog', { name: /activar verificación en dos pasos/i })).getByRole('button', {
+          name: /cancelar/i,
+        }),
+      )
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(interruptor).not.toBeChecked()
+
+      fireEvent.click(interruptor)
+      expect(interruptor).not.toBeChecked()
+      const dialogo = within(screen.getByRole('dialog', { name: /activar verificación en dos pasos/i }))
+
+      fireEvent.change(dialogo.getByLabelText(/contraseña actual/i), { target: { value: 'clave-super-123' } })
+      fireEvent.click(dialogo.getByRole('button', { name: /enviar código/i }))
+      await waitFor(() => expect(solicitarMock).toHaveBeenCalledWith('clave-super-123'))
+
+      const campo = await dialogo.findByLabelText(/código de 6 dígitos/i)
+      expect(dialogo.getByText(/j\*\*\*@flebosil\.test/)).toBeInTheDocument()
+      expect(dialogo.getByRole('button', { name: /reenviar código \(\d+ s\)/i })).toBeDisabled()
+      // Pegar el código con espacios deja solo los dígitos.
+      fireEvent.change(campo, { target: { value: '123 456' } })
+      expect(campo).toHaveValue('123456')
+      fireEvent.click(dialogo.getByRole('button', { name: /^activar$/i }))
+
+      await waitFor(() => expect(activarMock).toHaveBeenCalledWith('123456'))
+      expect(actualizarMock).not.toHaveBeenCalled()
+      expect(await screen.findByText(/activaste la verificación en dos pasos/i)).toBeInTheDocument()
+    })
+
+    it('activa muestra los dispositivos de confianza y se desactiva con la contraseña', async () => {
+      mockearHooks(vi.fn(), { ...USUARIO, dos_pasos_activo: true })
+      const { desactivarMock, revocarMock } = mockearDosPasos([
+        {
+          id: 1, descripcion: 'Chrome en Windows', ip: '10.0.0.1', creado_en: '2026-11-20T10:00:00Z',
+          expira_en: '2026-12-20T10:00:00Z', actual: true,
+        },
+      ])
+      renderPagina()
+
+      expect(screen.getByRole('switch', { name: /verificación en dos pasos/i })).toBeChecked()
+      expect(screen.getByText(/dispositivos de confianza \(1\)/i)).toBeInTheDocument()
+      expect(screen.getByText(/chrome en windows/i)).toBeInTheDocument()
+      expect(screen.getByText('Este dispositivo')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: /olvidar todos los dispositivos/i }))
+      expect(revocarMock).toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('switch', { name: /verificación en dos pasos/i }))
+      const dialogo = within(screen.getByRole('dialog', { name: /desactivar verificación en dos pasos/i }))
+      fireEvent.click(dialogo.getByRole('button', { name: /^desactivar$/i }))
+      expect(dialogo.getByRole('alert')).toHaveTextContent('Ingresa tu contraseña.')
+      expect(desactivarMock).not.toHaveBeenCalled()
+
+      fireEvent.change(dialogo.getByLabelText(/contraseña actual/i), { target: { value: 'clave-super-123' } })
+      fireEvent.click(dialogo.getByRole('button', { name: /^desactivar$/i }))
+      await waitFor(() => expect(desactivarMock).toHaveBeenCalledWith('clave-super-123'))
+    })
   })
 })

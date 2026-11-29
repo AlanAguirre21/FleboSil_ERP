@@ -12,6 +12,7 @@ import {
   useDesactivarUsuario,
   useEditarUsuario,
   useReactivarUsuario,
+  useRestablecerDosPasos,
   useUsuarios,
 } from '../../hooks/useUsuarios'
 import { Usuarios } from './Usuarios'
@@ -29,11 +30,11 @@ const useEmpleadoMock = vi.mocked(useEmpleado)
 const USUARIOS: UsuarioCuenta[] = [
   {
     id: 1, username: 'ana', first_name: 'Ana', last_name: 'Torres', email: 'ana@flebosil.test',
-    rol_usuario: 'admin', empleado: 2, activo: true, foto_usuario: null,
+    rol_usuario: 'admin', empleado: 2, activo: true, foto_usuario: null, dos_pasos_activo: true,
   },
   {
     id: 2, username: 'luis', first_name: 'Luis', last_name: 'Pérez', email: 'luis@flebosil.test',
-    rol_usuario: 'operador', empleado: null, activo: false, foto_usuario: null,
+    rol_usuario: 'operador', empleado: null, activo: false, foto_usuario: null, dos_pasos_activo: false,
   },
 ]
 
@@ -81,6 +82,7 @@ function mockearHooks({ accesos = [] }: { accesos?: RegistroAcceso[] } = {}) {
   vi.mocked(useEditarUsuario).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as unknown as ReturnType<typeof useEditarUsuario>)
   vi.mocked(useDesactivarUsuario).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as unknown as ReturnType<typeof useDesactivarUsuario>)
   vi.mocked(useReactivarUsuario).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as unknown as ReturnType<typeof useReactivarUsuario>)
+  vi.mocked(useRestablecerDosPasos).mockReturnValue({ mutateAsync: vi.fn(), isPending: false } as unknown as ReturnType<typeof useRestablecerDosPasos>)
 }
 
 function renderUsuarios() {
@@ -334,5 +336,22 @@ describe('Usuarios', () => {
     await waitFor(() => expect(editarMock).toHaveBeenCalled())
     expect(editarMock.mock.calls[0]?.[0].datos).not.toHaveProperty('foto_usuario')
   })
-})
 
+  it('el admin restablece la verificación en dos pasos de otro usuario tras confirmar', async () => {
+    mockearHooks()
+    const restablecerMock = vi.fn().mockResolvedValue(undefined)
+    vi.mocked(useRestablecerDosPasos).mockReturnValue(
+      { mutateAsync: restablecerMock, isPending: false } as unknown as ReturnType<typeof useRestablecerDosPasos>,
+    )
+    renderUsuarios()
+
+    // Solo la cuenta con la verificación activa ofrece restablecerla.
+    expect(screen.getAllByRole('button', { name: /restablecer dos pasos/i })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /restablecer dos pasos/i }))
+    const dialogo = within(screen.getByRole('dialog', { name: /restablecer verificación en dos pasos/i }))
+    expect(restablecerMock).not.toHaveBeenCalled()
+    fireEvent.click(dialogo.getByRole('button', { name: /^restablecer$/i }))
+
+    await waitFor(() => expect(restablecerMock).toHaveBeenCalledWith(1))
+  })
+})

@@ -32,7 +32,16 @@
 }
 
 .securityTitle {
-  @apply text-[0.9rem] font-semibold text-texto;
+  @apply flex items-center gap-2 flex-wrap text-[0.9rem] font-semibold text-texto;
+}
+
+/* Dispositivos de confianza de la verificación en dos pasos (003). */
+.deviceList {
+  @apply flex flex-col gap-1 m-0 p-0 list-none;
+}
+
+.deviceList li {
+  @apply flex items-center gap-2 flex-wrap;
 }
 
 /* --- Rol y acceso -------------------------------------------------------- */

@@ -79,6 +79,7 @@ function renderHeader() {
   vi.mocked(useAuth).mockReturnValue({
     autenticado: true,
     login: vi.fn(),
+    verificarDosPasos: vi.fn(),
     logout: logoutMock,
     iniciarSesionConTokens: vi.fn(),
   })

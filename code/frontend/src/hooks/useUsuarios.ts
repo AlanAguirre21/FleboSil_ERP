@@ -7,6 +7,7 @@ import {
   getAccesosUsuario,
   getUsuariosCuentas,
   reactivarUsuarioCuenta,
+  restablecerDosPasos,
   type LimiteAccesos,
   type UsuarioCuentaFormularioEdicion,
 } from '../api/usuarios'
@@ -53,6 +54,18 @@ export function useReactivarUsuario() {
   return useMutation({
     mutationFn: reactivarUsuarioCuenta,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: CLAVE_USUARIOS }),
+  })
+}
+
+// Verificación en dos pasos (003): soporte de admin para otro usuario.
+export function useRestablecerDosPasos() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: restablecerDosPasos,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: CLAVE_USUARIOS })
+      queryClient.invalidateQueries({ queryKey: ['usuarios-accesos'] })
+    },
   })
 }
 

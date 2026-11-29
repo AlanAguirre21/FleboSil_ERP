@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { actualizarMiInformacion, actualizarPreferenciasCorreo, getUsuarioActual } from '../api/usuarios'
 
-const CLAVE_USUARIO_ACTUAL = ['usuario-actual']
+export const CLAVE_USUARIO_ACTUAL = ['usuario-actual']
 
 export function useUsuarioActual() {
   return useQuery({

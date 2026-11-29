@@ -23,6 +23,7 @@ import {
   useDesactivarUsuario,
   useEditarUsuario,
   useReactivarUsuario,
+  useRestablecerDosPasos,
   useUsuarios,
 } from '../../hooks/useUsuarios'
 import { normalizarBusqueda } from '../../utils/texto'
@@ -62,12 +63,21 @@ const ETIQUETAS_TIPO_ACCESO: Record<string, string> = {
   exitoso: 'Inicio de sesión exitoso',
   cierre_sesion: 'Cierre de sesión',
   fallido: 'Intento fallido',
+  // Verificación en dos pasos (003).
+  '2fa_fallido': 'Código de verificación incorrecto',
+  '2fa_activado': 'Dos pasos activada',
+  '2fa_desactivado': 'Dos pasos desactivada',
+  '2fa_restablecido': 'Dos pasos restablecida por admin',
 }
 
 const CLASES_TIPO_ACCESO: Record<string, string> = {
   exitoso: 'status statusSuccess',
   cierre_sesion: 'status statusNeutral',
   fallido: 'status statusError',
+  '2fa_fallido': 'status statusError',
+  '2fa_activado': 'status statusPrimary',
+  '2fa_desactivado': 'status statusWarning',
+  '2fa_restablecido': 'status statusWarning',
 }
 
 function nombreCompleto(usuario: UsuarioCuenta): string {
@@ -104,6 +114,8 @@ type FiltroEmpleado = '' | 'vinculados' | 'sin_vincular'
 
 function UsuariosContenido() {
   const { data: usuarios, isLoading } = useUsuarios()
+  const { data: usuarioActual } = useUsuarioActual()
+  const restablecerDosPasos = useRestablecerDosPasos()
   const crear = useCrearUsuario()
   const editar = useEditarUsuario()
   const desactivar = useDesactivarUsuario()
@@ -124,6 +136,9 @@ function UsuariosContenido() {
   const [aDesactivar, setADesactivar] = useState<UsuarioCuenta | null>(null)
   const [errorDesactivar, setErrorDesactivar] = useState('')
   const [aReactivar, setAReactivar] = useState<UsuarioCuenta | null>(null)
+  // Soporte de la verificación en dos pasos (003): desactivarla a otro usuario.
+  const [aRestablecer, setARestablecer] = useState<UsuarioCuenta | null>(null)
+  const [errorRestablecer, setErrorRestablecer] = useState('')
   const [expandidos, setExpandidos] = useState<Set<number>>(new Set())
 
   const { data: empleadoVinculado } = useEmpleado(enEdicion?.empleado ?? null)
@@ -232,6 +247,17 @@ function UsuariosContenido() {
     }
   }
 
+  async function confirmarRestablecer() {
+    if (!aRestablecer) return
+    setErrorRestablecer('')
+    try {
+      await restablecerDosPasos.mutateAsync(aRestablecer.id)
+      setARestablecer(null)
+    } catch (err) {
+      setErrorRestablecer(extraerMensajeError(err, [], 'No se pudo restablecer la verificación en dos pasos.'))
+    }
+  }
+
   async function confirmarReactivar() {
     if (!aReactivar) return
     await reactivar.mutateAsync(aReactivar.id)
@@ -307,6 +333,15 @@ function UsuariosContenido() {
       render: (fila) => (
         <span className={fila.activo ? 'status statusSuccess' : 'status statusNeutral'}>
           {fila.activo ? 'Activo' : 'Inactivo'}
+        </span>
+      ),
+    },
+    {
+      clave: 'dos_pasos_activo',
+      encabezado: 'Dos pasos',
+      render: (fila) => (
+        <span className={fila.dos_pasos_activo ? 'status statusSuccess' : 'status statusNeutral'}>
+          {fila.dos_pasos_activo ? 'Activada' : 'Desactivada'}
         </span>
       ),
     },
@@ -398,6 +433,18 @@ function UsuariosContenido() {
                 <button type="button" className="actionLink" onClick={() => abrirEditar(fila)}>
                   Editar
                 </button>
+                {fila.dos_pasos_activo && fila.id !== usuarioActual?.id && (
+                  <button
+                    type="button"
+                    className="actionLink"
+                    onClick={() => {
+                      setErrorRestablecer('')
+                      setARestablecer(fila)
+                    }}
+                  >
+                    Restablecer dos pasos
+                  </button>
+                )}
                 {fila.activo ? (
                   <button
                     type="button"
@@ -555,6 +602,31 @@ function UsuariosContenido() {
           </BotonPrimario>
           <BotonPrimario variante="peligro" onClick={confirmarDesactivar} disabled={desactivar.isPending}>
             {desactivar.isPending ? 'Desactivando…' : 'Desactivar'}
+          </BotonPrimario>
+        </div>
+      </Modal>
+
+      <Modal
+        titulo="Restablecer verificación en dos pasos"
+        abierto={Boolean(aRestablecer)}
+        onCerrar={() => setARestablecer(null)}
+      >
+        <p className="confirmText">
+          ¿Confirmas que quieres desactivar la verificación en dos pasos de "{aRestablecer?.username}"? Úsalo solo si
+          perdió el acceso a su correo: podrá iniciar sesión solo con su contraseña, se olvidarán sus dispositivos de
+          confianza y le avisaremos por correo.
+        </p>
+        {errorRestablecer && (
+          <p className="errorMessage" role="alert">
+            {errorRestablecer}
+          </p>
+        )}
+        <div className="formActions">
+          <BotonPrimario variante="secundario" onClick={() => setARestablecer(null)}>
+            Cancelar
+          </BotonPrimario>
+          <BotonPrimario variante="peligro" onClick={confirmarRestablecer} disabled={restablecerDosPasos.isPending}>
+            {restablecerDosPasos.isPending ? 'Restableciendo…' : 'Restablecer'}
           </BotonPrimario>
         </div>
       </Modal>
