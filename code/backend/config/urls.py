@@ -17,13 +17,22 @@ from apps.usuarios.views import (
     CambiarContrasenaView,
     LoginView,
     LogoutView,
+    ReenviarCodigoDosPasosView,
     SolicitarRecuperacionView,
     VerificarCodigoView,
+    VerificarDosPasosView,
 )
 
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/login/', LoginView.as_view(), name='auth-login'),
+    # Segundo paso de la verificación en dos pasos (`003`).
+    path('api/auth/login/verificar/', VerificarDosPasosView.as_view(), name='auth-login-verificar'),
+    path(
+        'api/auth/login/reenviar-codigo/',
+        ReenviarCodigoDosPasosView.as_view(),
+        name='auth-login-reenviar-codigo',
+    ),
     path('api/auth/logout/', LogoutView.as_view(), name='auth-logout'),
     path('api/auth/recuperar/', SolicitarRecuperacionView.as_view(), name='auth-recuperar'),
     path(
@@ -48,6 +57,7 @@ urlpatterns = [
     path('api/produccion/', include('apps.produccion.urls')),
     path('api/caja/', include('apps.caja.urls')),
     path('api/reportes/', include('apps.reportes.urls')),
+    path('api/notificaciones/', include('apps.notificaciones.urls')),
     path('api/configuracion-fiscal/', include('apps.configuracion_fiscal.urls')),
     path('api/facturacion/', include('apps.facturacion.urls')),
     path('api/contabilidad/', include('apps.contabilidad.urls')),

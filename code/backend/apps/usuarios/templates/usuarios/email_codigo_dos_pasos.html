@@ -1,0 +1,6 @@
+{% extends "usuarios/email_base.html" %}
+{% block titulo_pagina %}{{ asunto }}{% endblock %}
+{% block encabezado %}{{ encabezado }}{% endblock %}
+{% block descripcion %}{{ descripcion }}{% endblock %}
+{% block contenido %}{% include "usuarios/_bloque_codigo.html" %}{% endblock %}
+{% block nota %}Vence en {{ vigencia_minutos }} minutos. {{ nota }}{% endblock %}

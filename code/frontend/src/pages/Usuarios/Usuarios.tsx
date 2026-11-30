@@ -23,6 +23,7 @@ import {
   useDesactivarUsuario,
   useEditarUsuario,
   useReactivarUsuario,
+  useRestablecerDosPasos,
   useUsuarios,
 } from '../../hooks/useUsuarios'
 import { normalizarBusqueda } from '../../utils/texto'
@@ -62,12 +63,21 @@ const ETIQUETAS_TIPO_ACCESO: Record<string, string> = {
   exitoso: 'Inicio de sesión exitoso',
   cierre_sesion: 'Cierre de sesión',
   fallido: 'Intento fallido',
+  // Verificación en dos pasos (003).
+  '2fa_fallido': 'Código de verificación incorrecto',
+  '2fa_activado': 'Dos pasos activada',
+  '2fa_desactivado': 'Dos pasos desactivada',
+  '2fa_restablecido': 'Dos pasos restablecida por admin',
 }
 
 const CLASES_TIPO_ACCESO: Record<string, string> = {
   exitoso: 'status statusSuccess',
   cierre_sesion: 'status statusNeutral',
   fallido: 'status statusError',
+  '2fa_fallido': 'status statusError',
+  '2fa_activado': 'status statusPrimary',
+  '2fa_desactivado': 'status statusWarning',
+  '2fa_restablecido': 'status statusWarning',
 }
 
 function nombreCompleto(usuario: UsuarioCuenta): string {
@@ -100,9 +110,12 @@ export function Usuarios() {
 }
 
 type FiltroRol = '' | UsuarioCuenta['rol_usuario']
+type FiltroEmpleado = '' | 'vinculados' | 'sin_vincular'
 
 function UsuariosContenido() {
   const { data: usuarios, isLoading } = useUsuarios()
+  const { data: usuarioActual } = useUsuarioActual()
+  const restablecerDosPasos = useRestablecerDosPasos()
   const crear = useCrearUsuario()
   const editar = useEditarUsuario()
   const desactivar = useDesactivarUsuario()
@@ -113,6 +126,7 @@ function UsuariosContenido() {
   const [mostrarInactivos, setMostrarInactivos] = useState(false)
   const [busqueda, setBusqueda] = useState('')
   const [rolFiltro, setRolFiltro] = useState<FiltroRol>('')
+  const [empleadoFiltro, setEmpleadoFiltro] = useState<FiltroEmpleado>('')
   const [formularioAbierto, setFormularioAbierto] = useState(false)
   const [enEdicion, setEnEdicion] = useState<UsuarioCuenta | null>(null)
   const [valores, setValores] = useState<ValoresFormulario>(FORMULARIO_VACIO)
@@ -122,6 +136,9 @@ function UsuariosContenido() {
   const [aDesactivar, setADesactivar] = useState<UsuarioCuenta | null>(null)
   const [errorDesactivar, setErrorDesactivar] = useState('')
   const [aReactivar, setAReactivar] = useState<UsuarioCuenta | null>(null)
+  // Soporte de la verificación en dos pasos (003): desactivarla a otro usuario.
+  const [aRestablecer, setARestablecer] = useState<UsuarioCuenta | null>(null)
+  const [errorRestablecer, setErrorRestablecer] = useState('')
   const [expandidos, setExpandidos] = useState<Set<number>>(new Set())
 
   const { data: empleadoVinculado } = useEmpleado(enEdicion?.empleado ?? null)
@@ -230,6 +247,17 @@ function UsuariosContenido() {
     }
   }
 
+  async function confirmarRestablecer() {
+    if (!aRestablecer) return
+    setErrorRestablecer('')
+    try {
+      await restablecerDosPasos.mutateAsync(aRestablecer.id)
+      setARestablecer(null)
+    } catch (err) {
+      setErrorRestablecer(extraerMensajeError(err, [], 'No se pudo restablecer la verificación en dos pasos.'))
+    }
+  }
+
   async function confirmarReactivar() {
     if (!aReactivar) return
     await reactivar.mutateAsync(aReactivar.id)
@@ -237,20 +265,22 @@ function UsuariosContenido() {
   }
 
   // "Mostrar inactivos" es una preferencia de vista (por defecto ocultos,
-  // según `010`); la búsqueda y el rol son los filtros que se limpian.
+  // según `010`); la búsqueda, el rol y el empleado son los filtros que se limpian.
   const termino = normalizarBusqueda(busqueda)
   const lista = usuarios ?? []
   const usuariosVisibles = lista.filter(
     (u) =>
       (mostrarInactivos || u.activo) &&
       (!rolFiltro || u.rol_usuario === rolFiltro) &&
+      (!empleadoFiltro || (empleadoFiltro === 'vinculados') === (u.empleado !== null)) &&
       (!termino || [nombreCompleto(u), u.username, u.email].some((t) => normalizarBusqueda(t).includes(termino))),
   )
-  const hayFiltros = Boolean(busqueda.trim() || rolFiltro)
+  const hayFiltros = Boolean(busqueda.trim() || rolFiltro || empleadoFiltro)
 
   function limpiarFiltros() {
     setBusqueda('')
     setRolFiltro('')
+    setEmpleadoFiltro('')
   }
 
   function nombreEmpleado(id: number | null): string {
@@ -306,6 +336,15 @@ function UsuariosContenido() {
         </span>
       ),
     },
+    {
+      clave: 'dos_pasos_activo',
+      encabezado: 'Dos pasos',
+      render: (fila) => (
+        <span className={fila.dos_pasos_activo ? 'status statusSuccess' : 'status statusNeutral'}>
+          {fila.dos_pasos_activo ? 'Activada' : 'Desactivada'}
+        </span>
+      ),
+    },
   ]
 
   const cifra = (valor: number) => (usuarios ? valor : '…')
@@ -350,8 +389,23 @@ function UsuariosContenido() {
           </select>
         </label>
 
-        <label className="fieldCheckbox">
-          <input type="checkbox" checked={mostrarInactivos} onChange={(e) => setMostrarInactivos(e.target.checked)} />
+        <label className="filterField">
+          Empleado
+          <select value={empleadoFiltro} onChange={(e) => setEmpleadoFiltro(e.target.value as FiltroEmpleado)}>
+            <option value="">Todos</option>
+            <option value="vinculados">Vinculados a un empleado</option>
+            <option value="sin_vincular">Sin vincular</option>
+          </select>
+        </label>
+
+        <label className="filterToggle">
+          <input
+            type="checkbox"
+            role="switch"
+            className="switch"
+            checked={mostrarInactivos}
+            onChange={(e) => setMostrarInactivos(e.target.checked)}
+          />
           Mostrar inactivos
         </label>
 
@@ -379,6 +433,18 @@ function UsuariosContenido() {
                 <button type="button" className="actionLink" onClick={() => abrirEditar(fila)}>
                   Editar
                 </button>
+                {fila.dos_pasos_activo && fila.id !== usuarioActual?.id && (
+                  <button
+                    type="button"
+                    className="actionLink"
+                    onClick={() => {
+                      setErrorRestablecer('')
+                      setARestablecer(fila)
+                    }}
+                  >
+                    Restablecer dos pasos
+                  </button>
+                )}
                 {fila.activo ? (
                   <button
                     type="button"
@@ -536,6 +602,31 @@ function UsuariosContenido() {
           </BotonPrimario>
           <BotonPrimario variante="peligro" onClick={confirmarDesactivar} disabled={desactivar.isPending}>
             {desactivar.isPending ? 'Desactivando…' : 'Desactivar'}
+          </BotonPrimario>
+        </div>
+      </Modal>
+
+      <Modal
+        titulo="Restablecer verificación en dos pasos"
+        abierto={Boolean(aRestablecer)}
+        onCerrar={() => setARestablecer(null)}
+      >
+        <p className="confirmText">
+          ¿Confirmas que quieres desactivar la verificación en dos pasos de "{aRestablecer?.username}"? Úsalo solo si
+          perdió el acceso a su correo: podrá iniciar sesión solo con su contraseña, se olvidarán sus dispositivos de
+          confianza y le avisaremos por correo.
+        </p>
+        {errorRestablecer && (
+          <p className="errorMessage" role="alert">
+            {errorRestablecer}
+          </p>
+        )}
+        <div className="formActions">
+          <BotonPrimario variante="secundario" onClick={() => setARestablecer(null)}>
+            Cancelar
+          </BotonPrimario>
+          <BotonPrimario variante="peligro" onClick={confirmarRestablecer} disabled={restablecerDosPasos.isPending}>
+            {restablecerDosPasos.isPending ? 'Restableciendo…' : 'Restablecer'}
           </BotonPrimario>
         </div>
       </Modal>

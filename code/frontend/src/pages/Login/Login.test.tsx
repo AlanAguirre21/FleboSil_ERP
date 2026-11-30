@@ -119,4 +119,64 @@ describe('Login', () => {
     )
     expect(navigateMock).not.toHaveBeenCalled()
   })
+
+  describe('verificación en dos pasos', () => {
+    const DESAFIO = {
+      requiere_dos_pasos: true as const,
+      token_desafio: 'desafio-firmado',
+      correo_enmascarado: 'a***@flebosil.test',
+    }
+
+    async function llegarAlSegundoPaso(verificarMock = vi.fn().mockResolvedValue(undefined)) {
+      const loginMock = vi.fn().mockResolvedValue({ requiereDosPasos: true, desafio: DESAFIO })
+      mockAuth({ login: loginMock, verificarDosPasos: verificarMock })
+      renderLogin()
+      fireEvent.change(screen.getByLabelText(/correo electrónico/i), { target: { value: 'ana@flebosil.test' } })
+      fireEvent.change(screen.getByLabelText(/^contraseña$/i), { target: { value: 'clave-super-123' } })
+      fireEvent.click(screen.getByRole('button', { name: /ingresar/i }))
+      await screen.findByRole('heading', { name: /verificación en dos pasos/i })
+      return { verificarMock }
+    }
+
+    it('pide el código enviado al correo enmascarado sin redirigir todavía', async () => {
+      await llegarAlSegundoPaso()
+
+      expect(screen.getByText(/a\*\*\*@flebosil\.test/)).toBeInTheDocument()
+      expect(navigateMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: /^verificar$/i })).toBeDisabled()
+      expect(screen.getByRole('button', { name: /reenviar código \(\d+ s\)/i })).toBeDisabled()
+      expect(screen.getByLabelText(/confiar en este dispositivo durante 30 días/i)).not.toBeChecked()
+    })
+
+    it('verifica el código (con dispositivo de confianza) y redirige al Dashboard', async () => {
+      const { verificarMock } = await llegarAlSegundoPaso()
+
+      fireEvent.change(screen.getByLabelText(/código de 6 dígitos/i), { target: { value: '12-34-56' } })
+      fireEvent.click(screen.getByLabelText(/confiar en este dispositivo/i))
+      fireEvent.click(screen.getByRole('button', { name: /^verificar$/i }))
+
+      await waitFor(() => expect(verificarMock).toHaveBeenCalledWith('desafio-firmado', '123456', true))
+      await waitFor(() => expect(navigateMock).toHaveBeenCalledWith('/dashboard', { replace: true }))
+    })
+
+    it('muestra el mensaje genérico ante un código incorrecto', async () => {
+      const verificarMock = vi.fn().mockRejectedValue({ response: { data: { detail: 'Código incorrecto o vencido.' } } })
+      await llegarAlSegundoPaso(verificarMock)
+
+      fireEvent.change(screen.getByLabelText(/código de 6 dígitos/i), { target: { value: '000000' } })
+      fireEvent.click(screen.getByRole('button', { name: /^verificar$/i }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent('Código incorrecto o vencido.')
+      expect(navigateMock).not.toHaveBeenCalled()
+    })
+
+    it('"Volver al inicio de sesión" regresa al formulario de credenciales', async () => {
+      await llegarAlSegundoPaso()
+
+      fireEvent.click(screen.getByRole('button', { name: /volver al inicio de sesión/i }))
+
+      expect(screen.getByRole('button', { name: /ingresar/i })).toBeInTheDocument()
+      expect(screen.getByLabelText(/^contraseña$/i)).toHaveValue('')
+    })
+  })
 })

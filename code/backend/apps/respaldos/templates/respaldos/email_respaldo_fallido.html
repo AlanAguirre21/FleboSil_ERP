@@ -1,0 +1,19 @@
+{% extends "usuarios/email_base.html" %}
+{% comment %}Aviso de respaldo fallido (023): mismo diseño que el resto de los correos con marca.{% endcomment %}
+{% block titulo_pagina %}{{ asunto }}{% endblock %}
+{% block encabezado %}Falló el respaldo{% endblock %}
+{% block descripcion %}El respaldo semanal de la base de datos en {{ destino }} no se completó.{% endblock %}
+{% block contenido %}
+<tr>
+  <td align="center" style="padding:24px 32px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f9e2e2; border-radius:12px;">
+      <tr>
+        <td style="padding:14px 20px; font-size:13px; line-height:1.6; color:#c62828; text-align:left; word-break:break-word;">
+          <strong>Error:</strong> {{ error }}
+        </td>
+      </tr>
+    </table>
+  </td>
+</tr>
+{% endblock %}
+{% block nota %}Los respaldos anteriores no se tocaron. Revisa el registro del trabajo y vuelve a correrlo.{% endblock %}

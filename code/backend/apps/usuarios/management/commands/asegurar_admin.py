@@ -48,3 +48,12 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING(f'Administrador protegido restaurado ({", ".join(cambios)}).'))
         else:
             self.stdout.write(f'Administrador protegido sin cambios: {email}')
+
+        # `email` es solo la etiqueta de inicio de sesión; sus correos van al
+        # correo real. Sin él no falla (es opcional), pero se avisa en cada
+        # despliegue para que no pase inadvertido.
+        if not settings.ADMIN_PROTEGIDO_CORREO_DESTINO:
+            self.stdout.write(self.style.WARNING(
+                'Falta ADMIN_PROTEGIDO_CORREO_DESTINO: los correos del administrador protegido '
+                f'se enviarán a {email}, que no es un buzón real.',
+            ))

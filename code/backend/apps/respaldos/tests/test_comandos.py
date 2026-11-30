@@ -114,6 +114,29 @@ def test_ante_un_fallo_no_borra_nada_y_avisa_por_correo(monkeypatch, carpeta, pa
     assert aviso.to == ['admin@flebosil.com']
     assert 'Falló el respaldo' in aviso.subject
     assert 'could not connect' in aviso.body
+    # Mismo diseño que los demás correos con marca: HTML con logo embebido.
+    [(html, tipo)] = aviso.alternatives
+    assert tipo == 'text/html'
+    assert 'cid:logo_flebosil' in html
+    assert 'could not connect' in html
+    assert 'Serenidad para tus piernas' in html
+    assert any('logo_flebosil' in str(adjunto.get('Content-ID', '')) for adjunto in aviso.attachments)
+
+
+def test_si_el_aviso_no_se_envia_igual_reporta_el_error(monkeypatch, carpeta, password_respaldo, settings):
+    settings.RESPALDO_AVISO_EMAIL = 'admin@flebosil.com'
+
+    def falla(destino):
+        raise ErrorVolcado('pg_dump terminó con error: could not connect to server')
+
+    def correo_caido(*args, **kwargs):
+        raise RuntimeError('servidor de correo caído')
+
+    monkeypatch.setattr(modulo_respaldar, 'volcar_base', falla)
+    monkeypatch.setattr(modulo_respaldar, 'mensaje_con_marca', correo_caido)
+
+    with pytest.raises(CommandError, match='could not connect'):
+        _respaldar()
 
 
 def test_sin_contrasena_falla_sin_respaldar(pg_falso, carpeta, settings):

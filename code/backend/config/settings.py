@@ -45,6 +45,12 @@ SECRET_KEY = _variable_obligatoria('SECRET_KEY')
 # propia de cada entorno (`.env`, ya excluido del repositorio).
 FISCAL_ENCRYPTION_KEY = _variable_obligatoria('FISCAL_ENCRYPTION_KEY')
 
+# Clave del HMAC-SHA256 con que se guardan los códigos de verificación en dos
+# pasos y los identificadores de dispositivos de confianza (`003`). Separada
+# de SECRET_KEY para poder rotarla sin cerrar las sesiones JWT; rotarla
+# invalida los códigos y dispositivos de confianza vigentes.
+DOS_PASOS_CLAVE = _variable_obligatoria('DOS_PASOS_CLAVE')
+
 # SECURITY WARNING: don't run with debug turned on in production!
 # Apagado por defecto: el entorno local lo enciende explícitamente en `.env`.
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
@@ -90,6 +96,7 @@ INSTALLED_APPS = [
     'apps.facturacion',
     'apps.contabilidad',
     'apps.respaldos',
+    'apps.notificaciones',
 ]
 
 MIDDLEWARE = [
@@ -147,6 +154,11 @@ AUTH_USER_MODEL = 'usuarios.Usuario'
 # desde la app. Lo crea/restaura `manage.py asegurar_admin` con la
 # contraseña de la variable `ADMIN_PASSWORD` (nunca en el código).
 ADMIN_PROTEGIDO_EMAIL = 'admin@flebosil.com'
+# `admin@flebosil.com` es solo la etiqueta con que inicia sesión (como un
+# nombre de usuario): todo correo para esa cuenta (avisos de `001`, códigos y
+# avisos de `003`) se envía a este correo real, que nunca se muestra en la app.
+# Opcional: sin ella, los correos van a la etiqueta (ver `asegurar_admin`).
+ADMIN_PROTEGIDO_CORREO_DESTINO = os.environ.get('ADMIN_PROTEGIDO_CORREO_DESTINO', '').strip()
 
 
 REST_FRAMEWORK = {
@@ -165,8 +177,19 @@ REST_FRAMEWORK = {
         # no por IP: evita que se sature la bandeja de un usuario específico.
         'recuperar_password': '3/hour',
         'verificar_codigo': '5/min',
+        # Verificación en dos pasos (`003`): intentos de código por IP, y
+        # envíos de código (reenviar en el login / pedir el de activación).
+        'verificar_dos_pasos': '5/min',
+        'reenviar_dos_pasos': '5/hour',
     },
 }
+
+# Verificación en dos pasos por correo (`003`).
+DOS_PASOS_VIGENCIA_MINUTOS = 10
+DOS_PASOS_MAX_INTENTOS = 5
+DOS_PASOS_ESPERA_REENVIO_SEGUNDOS = 60
+DISPOSITIVO_CONFIANZA_DIAS = 30
+DISPOSITIVO_CONFIANZA_COOKIE = 'flebosil_dispositivo'
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
@@ -178,6 +201,9 @@ CORS_ALLOWED_ORIGINS = [
     for origin in os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:5173').split(',')
     if origin.strip()
 ]
+# El navegador envía la cookie `httpOnly` del dispositivo de confianza (`003`)
+# a la API; `erp.flebosil.com` y `api.erp.flebosil.com` son el mismo site.
+CORS_ALLOW_CREDENTIALS = True
 
 # Orígenes de confianza para los formularios con CSRF (el admin de Django)
 # servidos por HTTPS, ej. `https://api.erp.flebosil.com`. La API usa JWT y no
@@ -242,6 +268,11 @@ EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'True') == 'True'
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'no-reply@notificaciones.flebosil.com')
+
+# Dirección pública del frontend, para los enlaces de los avisos por correo
+# (`001`, "Actualización: centro de notificaciones…"). En producción,
+# `https://erp.flebosil.com`.
+URL_FRONTEND = os.environ.get('URL_FRONTEND', 'http://localhost:5173')
 
 
 # Password validation

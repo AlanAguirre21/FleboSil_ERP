@@ -1,7 +1,5 @@
 import secrets
 from datetime import timedelta
-from email.message import MIMEPart
-from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -10,7 +8,6 @@ from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
-from django.template.loader import render_to_string
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import AuthenticationFailed, PermissionDenied
@@ -22,7 +19,14 @@ from core.modules import modulos_para_rol
 from core.permissions import ROL_ADMIN, ROL_OPERADOR
 from core.red import ip_cliente
 
-from .models import CodigoRecuperacion, RegistroAcceso
+from . import seguridad
+from .correos import mensaje_con_marca
+from .models import (
+    CodigoDosPasos,
+    CodigoRecuperacion,
+    DispositivoConfianza,
+    RegistroAcceso,
+)
 from .protegido import MENSAJE_ADMIN_PROTEGIDO, es_admin_protegido
 from .validators import MENSAJE_FORMATO_FOTO, validar_foto_usuario
 
@@ -30,45 +34,23 @@ Usuario = get_user_model()
 
 VIGENCIA_CODIGO_MINUTOS = 10
 
-RUTA_LOGO_CORREO = Path(__file__).resolve().parent / 'static' / 'usuarios' / 'logo_flebosil.png'
-
 
 def _mensaje_recuperacion(email: str, codigo: str) -> EmailMultiAlternatives:
-    """Arma el correo de recuperación con parte texto plano + HTML con marca.
-
-    El logo va embebido como adjunto con Content-ID (`cid:logo_flebosil`) en
-    vez de referenciarse por URL pública — el backend todavía no está
-    desplegado en un dominio accesible, y varios clientes de correo bloquean
-    por defecto imágenes cargadas desde URLs externas.
-    """
+    """Correo de recuperación (`004`): texto plano + HTML con marca y logo
+    embebido, armado por `correos.mensaje_con_marca` (compartido con los
+    correos de verificación en dos pasos de `003`)."""
     texto_plano = (
         f'Tu código de recuperación es: {codigo}\n'
         f'Vence en {VIGENCIA_CODIGO_MINUTOS} minutos. '
         'Si no solicitaste este código, ignora este correo.'
     )
-    html = render_to_string('usuarios/email_recuperacion.html', {
-        'codigo': codigo,
-        'vigencia_minutos': VIGENCIA_CODIGO_MINUTOS,
-    })
-
-    mensaje = EmailMultiAlternatives(
-        subject='Código de recuperación de contraseña — FleboSil',
-        body=texto_plano,
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        to=[email],
+    return mensaje_con_marca(
+        asunto='Código de recuperación de contraseña — FleboSil',
+        destinatario=email,
+        texto_plano=texto_plano,
+        plantilla='usuarios/email_recuperacion.html',
+        contexto={'codigo': codigo, 'vigencia_minutos': VIGENCIA_CODIGO_MINUTOS},
     )
-    mensaje.attach_alternative(html, 'text/html')
-
-    with open(RUTA_LOGO_CORREO, 'rb') as archivo_logo:
-        datos_logo = archivo_logo.read()
-    logo = MIMEPart()
-    logo.set_content(
-        datos_logo, maintype='image', subtype='png',
-        disposition='inline', filename='logo_flebosil.png', cid='<logo_flebosil>',
-    )
-    mensaje.attach(logo)
-
-    return mensaje
 
 
 def campo_foto_usuario():
@@ -139,12 +121,14 @@ class UsuarioSerializer(BorradoFotoAnteriorMixin, serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, required=False, trim_whitespace=False)
     activo = serializers.BooleanField(source='is_active', read_only=True)
     foto_usuario = campo_foto_usuario()
+    # Solo lectura: el admin la ve y solo puede restablecerla (`003`).
+    dos_pasos_activo = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Usuario
         fields = [
             'id', 'username', 'first_name', 'last_name', 'email', 'rol_usuario',
-            'empleado', 'activo', 'password', 'foto_usuario',
+            'empleado', 'activo', 'password', 'foto_usuario', 'dos_pasos_activo',
         ]
         read_only_fields = ['id']
         # La unicidad de correo, nombre de usuario y empleado se valida en
@@ -229,6 +213,11 @@ class UsuarioActualSerializer(serializers.Serializer):
     modulos = serializers.SerializerMethodField()
     # URL absoluta si la vista pasa `request` en el contexto; `null` sin foto.
     foto_usuario = serializers.ImageField(read_only=True)
+    # Avisos por correo (solo los usa el admin; `001`).
+    recibe_resumen_diario = serializers.BooleanField()
+    recibe_alertas_criticas = serializers.BooleanField()
+    # Verificación en dos pasos (`003`).
+    dos_pasos_activo = serializers.BooleanField()
 
     def get_nombre(self, usuario):
         return usuario.nombre_mostrado()
@@ -341,13 +330,136 @@ class LoginSerializer(serializers.Serializer):
             RegistroAcceso.objects.create(usuario=usuario, tipo='fallido', ip=ip)
             raise AuthenticationFailed('Tu cuenta está inactiva. Contacta a un administrador.')
 
-        RegistroAcceso.objects.create(usuario=usuario, tipo='exitoso', ip=ip)
+        # Verificación en dos pasos (`003`): con 2FA activo y sin un
+        # dispositivo de confianza vigente no se emite el JWT todavía — se
+        # envía el código y se responde un desafío para el segundo paso.
+        if usuario.dos_pasos_activo and not seguridad.es_dispositivo_confiable(usuario, request):
+            codigo = seguridad.emitir_codigo(usuario, seguridad.PROPOSITO_LOGIN)
+            return respuesta_desafio(codigo)
 
-        refresh = RefreshToken.for_user(usuario)
-        return {
-            'access': str(refresh.access_token),
-            'refresh': str(refresh),
-        }
+        return iniciar_sesion(usuario, ip)
+
+
+def iniciar_sesion(usuario, ip):
+    """Registra el acceso exitoso y emite el par JWT (login normal y segundo
+    paso de la verificación en dos pasos)."""
+    RegistroAcceso.objects.create(usuario=usuario, tipo='exitoso', ip=ip)
+    refresh = RefreshToken.for_user(usuario)
+    return {
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
+    }
+
+
+def respuesta_desafio(codigo):
+    return {
+        'requiere_dos_pasos': True,
+        'token_desafio': seguridad.crear_token_desafio(codigo),
+        'correo_enmascarado': seguridad.enmascarar_correo(codigo.usuario.email),
+    }
+
+
+CAMPO_CODIGO_ERRORES = {
+    'invalid': 'Ingresa el código de 6 dígitos.',
+    'required': 'Ingresa el código de 6 dígitos.',
+    'blank': 'Ingresa el código de 6 dígitos.',
+}
+
+
+def campo_codigo():
+    return serializers.RegexField(r'^\d{6}$', error_messages=CAMPO_CODIGO_ERRORES)
+
+
+class VerificarDosPasosSerializer(serializers.Serializer):
+    """Segundo paso del login (`003`): token de desafío + código del correo.
+    Con `confiar_dispositivo`, deja en `token_dispositivo` el identificador
+    que la vista guarda en la cookie `httpOnly` (nunca en el cuerpo)."""
+
+    token_desafio = serializers.CharField()
+    codigo = campo_codigo()
+    confiar_dispositivo = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        request = self.context['request']
+        datos = seguridad.leer_token_desafio(attrs['token_desafio'])
+        if datos is None:
+            raise AuthenticationFailed(seguridad.MENSAJE_DESAFIO_INVALIDO)
+
+        usuario = Usuario.objects.filter(pk=datos['u'], is_active=True, dos_pasos_activo=True).first()
+        desafio_valido = usuario is not None and CodigoDosPasos.objects.filter(
+            pk=datos['c'], usuario=usuario, proposito=seguridad.PROPOSITO_LOGIN,
+        ).exists()
+        if not desafio_valido:
+            raise AuthenticationFailed(seguridad.MENSAJE_DESAFIO_INVALIDO)
+
+        if not seguridad.verificar_codigo(datos['c'], attrs['codigo']):
+            seguridad.registrar_evento(usuario, '2fa_fallido', request)
+            raise AuthenticationFailed(seguridad.MENSAJE_CODIGO_INVALIDO)
+
+        resultado = iniciar_sesion(usuario, ip_cliente(request))
+        if attrs['confiar_dispositivo']:
+            resultado['token_dispositivo'] = seguridad.crear_dispositivo_confianza(usuario, request)
+            seguridad.enviar_aviso_seguridad(
+                usuario, 'nuevo_dispositivo', request,
+                dispositivo=seguridad.describir_dispositivo(request.META.get('HTTP_USER_AGENT', '')),
+            )
+        return resultado
+
+
+class ReenviarCodigoDosPasosSerializer(serializers.Serializer):
+    """Reenvía el código del login: invalida el anterior y devuelve un
+    desafío nuevo, respetando la espera mínima entre envíos."""
+
+    token_desafio = serializers.CharField()
+
+    def validate(self, attrs):
+        datos = seguridad.leer_token_desafio(attrs['token_desafio'])
+        anterior = None
+        if datos is not None:
+            anterior = CodigoDosPasos.objects.filter(
+                pk=datos['c'], usuario_id=datos['u'], proposito=seguridad.PROPOSITO_LOGIN,
+                usuario__is_active=True, usuario__dos_pasos_activo=True,
+            ).select_related('usuario').first()
+        # Tras agotar los intentos, el desafío ya no se puede reanimar
+        # reenviando: hay que volver a iniciar sesión (con contraseña).
+        if anterior is None or anterior.intentos >= settings.DOS_PASOS_MAX_INTENTOS:
+            raise AuthenticationFailed(seguridad.MENSAJE_DESAFIO_INVALIDO)
+
+        seguridad.comprobar_espera_reenvio(anterior)
+        codigo = seguridad.emitir_codigo(anterior.usuario, seguridad.PROPOSITO_LOGIN)
+        return respuesta_desafio(codigo)
+
+
+class ContrasenaActualSerializer(serializers.Serializer):
+    """Confirma la contraseña del usuario autenticado antes de una acción
+    sensible (activar o desactivar la verificación en dos pasos)."""
+
+    password = serializers.CharField(
+        write_only=True, trim_whitespace=False,
+        error_messages={'required': 'Ingresa tu contraseña.', 'blank': 'Ingresa tu contraseña.'},
+    )
+
+    def validate_password(self, value):
+        if not self.context['request'].user.check_password(value):
+            raise serializers.ValidationError('La contraseña es incorrecta.')
+        return value
+
+
+class CodigoActivacionSerializer(serializers.Serializer):
+    codigo = campo_codigo()
+
+
+class DispositivoConfianzaSerializer(serializers.ModelSerializer):
+    """`actual` marca el navegador desde el que se consulta (su cookie)."""
+
+    actual = serializers.SerializerMethodField()
+
+    class Meta:
+        model = DispositivoConfianza
+        fields = ['id', 'descripcion', 'ip', 'creado_en', 'expira_en', 'actual']
+
+    def get_actual(self, dispositivo):
+        return dispositivo.pk == self.context.get('id_dispositivo_actual')
 
 
 class LogoutSerializer(serializers.Serializer):
@@ -486,9 +598,22 @@ class CambiarContrasenaSerializer(serializers.Serializer):
             usuario.save(update_fields=['password'])
             registro.usado = True
             registro.save(update_fields=['usado'])
+            # `003`: cambiar la contraseña olvida los dispositivos de
+            # confianza, pero no desactiva la verificación en dos pasos.
+            seguridad.revocar_dispositivos(usuario)
 
         refresh = RefreshToken.for_user(usuario)
         return {
             'access': str(refresh.access_token),
             'refresh': str(refresh),
         }
+
+
+class PreferenciasCorreoSerializer(serializers.ModelSerializer):
+    """Avisos por correo del admin (`001`, "Actualización: centro de
+    notificaciones y avisos por correo"): resumen diario y avisos inmediatos,
+    cada uno activable por separado."""
+
+    class Meta:
+        model = Usuario
+        fields = ['recibe_resumen_diario', 'recibe_alertas_criticas']

@@ -3,8 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 
 import { solicitarRecuperacion, verificarCodigo } from '../../api/auth'
 import { BotonPrimario } from '../../components/common/BotonPrimario'
+import { CampoCodigo } from '../../components/common/CampoCodigo'
 import { PaginaAuth } from '../../components/common/PaginaAuth'
-import styles from './RecuperarContrasena.module.css'
 
 const MENSAJE_ENVIO_GENERICO = 'Si el correo está registrado, te enviamos un código de verificación.'
 const MENSAJE_ERROR_CODIGO = 'Código inválido o expirado.'
@@ -118,18 +118,7 @@ export function RecuperarContrasena() {
       <form className="form" onSubmit={alVerificarCodigo} noValidate>
         {mensaje && <p className="successMessage">{mensaje}</p>}
 
-        <label className="field">
-          Código de 6 dígitos
-          <input
-            type="text"
-            inputMode="numeric"
-            className={styles.codeInput}
-            maxLength={6}
-            value={codigo}
-            onChange={(evento) => setCodigo(evento.target.value.replace(/\D/g, ''))}
-            required
-          />
-        </label>
+        <CampoCodigo valor={codigo} onCambiar={setCodigo} />
 
         {error && (
           <p className="errorMessage" role="alert">

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{% block titulo_pagina %}FleboSil{% endblock %}</title>
+  </head>
+  <body style="margin:0; padding:0; background-color:#fbf8f6; font-family:Arial, Helvetica, sans-serif;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#fbf8f6; padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px; background-color:#ffffff; border-radius:16px; overflow:hidden;">
+            <tr>
+              <td align="center" style="padding:32px 32px 8px 32px;">
+                <img src="cid:logo_flebosil" alt="FleboSil" width="180" style="display:block; max-width:180px; height:auto; border:0;" />
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:8px 32px 0 32px; text-align:center;">
+                <h1 style="margin:0; font-size:20px; line-height:1.3; color:#241f26; font-weight:600;">{% block encabezado %}{% endblock %}</h1>
+                <p style="margin:8px 0 0 0; font-size:14px; line-height:1.5; color:#6b6470;">
+                  {% block descripcion %}{% endblock %}
+                </p>
+              </td>
+            </tr>
+            {% block contenido %}{% endblock %}
+            <tr>
+              <td style="padding:0 32px 32px 32px; text-align:center;">
+                <p style="margin:0; font-size:13px; line-height:1.5; color:#6b6470;">
+                  {% block nota %}{% endblock %}
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:20px 32px; background-color:#fbf8f6; text-align:center; border-top:1px solid #ebe2e6;">
+                <p style="margin:0; font-size:12px; color:#9b93a0;">FleboSil · Serenidad para tus piernas</p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

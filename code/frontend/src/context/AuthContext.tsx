@@ -1,13 +1,23 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 
-import { login as loginRequest } from '../api/auth'
+import {
+  esDesafioDosPasos,
+  login as loginRequest,
+  verificarDosPasos as verificarDosPasosRequest,
+  type DesafioDosPasos,
+} from '../api/auth'
 import { clearTokens, getRefreshToken, getToken, setRefreshToken, setToken } from '../api/client'
 import { logout as logoutRequest } from '../api/usuarios'
 
+// Con la verificación en dos pasos activa (003), `login()` no inicia sesión:
+// devuelve el desafío y la pantalla pide el código del correo.
+export type ResultadoLogin = { requiereDosPasos: false } | { requiereDosPasos: true; desafio: DesafioDosPasos }
+
 interface AuthContextValue {
   autenticado: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (email: string, password: string) => Promise<ResultadoLogin>
+  verificarDosPasos: (tokenDesafio: string, codigo: string, confiarDispositivo: boolean) => Promise<void>
   logout: () => void
   iniciarSesionConTokens: (access: string, refresh: string) => void
 }
@@ -18,12 +28,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [autenticado, setAutenticado] = useState(() => Boolean(getToken()))
   const queryClient = useQueryClient()
 
-  const login = useCallback(async (email: string, password: string) => {
-    const { access, refresh } = await loginRequest(email, password)
-    setToken(access)
-    setRefreshToken(refresh)
+  const login = useCallback(async (email: string, password: string): Promise<ResultadoLogin> => {
+    const respuesta = await loginRequest(email, password)
+    if (esDesafioDosPasos(respuesta)) {
+      return { requiereDosPasos: true, desafio: respuesta }
+    }
+    setToken(respuesta.access)
+    setRefreshToken(respuesta.refresh)
     setAutenticado(true)
+    return { requiereDosPasos: false }
   }, [])
+
+  const verificarDosPasos = useCallback(
+    async (tokenDesafio: string, codigo: string, confiarDispositivo: boolean) => {
+      const { access, refresh } = await verificarDosPasosRequest(tokenDesafio, codigo, confiarDispositivo)
+      setToken(access)
+      setRefreshToken(refresh)
+      setAutenticado(true)
+    },
+    [],
+  )
 
   // Guarda tokens ya emitidos por el backend (ej. tras cambiar contraseña
   // en la feature 005), sin volver a llamar al endpoint de login.
@@ -51,8 +75,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [queryClient])
 
   const value = useMemo(
-    () => ({ autenticado, login, logout, iniciarSesionConTokens }),
-    [autenticado, login, logout, iniciarSesionConTokens],
+    () => ({ autenticado, login, verificarDosPasos, logout, iniciarSesionConTokens }),
+    [autenticado, login, verificarDosPasos, logout, iniciarSesionConTokens],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

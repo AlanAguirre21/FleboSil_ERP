@@ -13,6 +13,9 @@ interface RespuestaRefresh {
 
 export const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_URL,
+  // Envía y recibe la cookie `httpOnly` del dispositivo de confianza de la
+  // verificación en dos pasos (003). El JWT sigue viajando en el header.
+  withCredentials: true,
 })
 
 apiClient.interceptors.request.use((config) => {
